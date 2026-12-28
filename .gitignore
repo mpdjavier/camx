@@ -1,0 +1,21 @@
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/*/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/captures/
+.cxx/
+
+# PC (Node)
+pc/node_modules/
+pc/data/
+pc/.env
+npm-debug.log*
+
+# Sistema
+.DS_Store
+Thumbs.db
+*.log

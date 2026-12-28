@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Capacidad que el reloj busca por Wear Data Layer para encontrar al teléfono. -->
+    <string-array name="android_wear_capabilities">
+        <item>camx_phone</item>
+    </string-array>
+</resources>

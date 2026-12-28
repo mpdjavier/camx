@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="camx_movies"
+        path="Movies/CamX/" />
+    <files-path
+        name="camx_internal"
+        path="CamX/" />
+</paths>

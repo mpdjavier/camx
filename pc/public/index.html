@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CamX · PC</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230E1116'/%3E%3Cpath d='M32 14l-8 8h-9a4 4 0 0 0-4 4v17a4 4 0 0 0 4 4h34a4 4 0 0 0 4-4V26a4 4 0 0 0-4-4h-9l-8-8zm0 12a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm0 6a4 4 0 1 0 0 8 4 4 0 0 0 0-8z' fill='%2335D0BA'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>CamX</h1>
+          <p>Receptor y control remoto · Windows</p>
+        </div>
+      </div>
+      <button id="btnReconnect" class="btn btn-ghost" type="button">Reconectar</button>
+    </header>
+
+    <main class="layout">
+      <section class="card video-card" aria-label="Video en directo">
+        <div class="video-stage" id="videoStage">
+          <video id="remoteVideo" autoplay playsinline muted></video>
+          <div class="video-placeholder" id="videoPlaceholder">
+            <div class="placeholder-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h8A2.5 2.5 0 0 1 16 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-8A2.5 2.5 0 0 1 3 16.5z" />
+                <path d="M16 10.5l5-3v9l-5-3" />
+              </svg>
+            </div>
+            <p class="placeholder-title">Esperando video de Android…</p>
+            <p class="muted small">Escaneá el QR en CamX o configurá la URL/IP y el token, y tocá Iniciar transmisión.</p>
+          </div>
+          <div class="live-badge" id="liveBadge" hidden>
+            <span class="live-dot" aria-hidden="true"></span>
+            EN VIVO
+          </div>
+        </div>
+        <div class="video-meta">
+          <div class="status-line">
+            <span class="status-dot" id="statusDot" data-kind="connecting" aria-hidden="true"></span>
+            <div class="status-text">
+              <strong id="wsStatusTitle">Iniciando…</strong>
+              <span id="wsStatusDetail" class="muted small"></span>
+            </div>
+          </div>
+          <span class="pill" id="publisherPill">Android: sin conexión</span>
+        </div>
+      </section>
+
+      <aside class="side">
+        <section class="card" aria-label="Control de grabación">
+          <div class="card-head">
+            <h2>Grabación local en Android</h2>
+            <span class="badge" id="recBadge" data-state="offline">Sin conexión</span>
+          </div>
+          <div class="timer" id="recTimer">00:00:00</div>
+          <p class="muted small" id="recHint">Conectá con Android para ver el estado y controlar la grabación.</p>
+          <div class="file-row" id="recFileRow" hidden>
+            <span class="muted small" id="recFileLabel">Archivo</span>
+            <code id="recFile">—</code>
+          </div>
+          <p class="error-text" id="recError" hidden></p>
+          <p class="error-text" id="commandError" hidden></p>
+          <div class="controls">
+            <button id="btnStart" class="btn btn-primary" type="button" disabled>Iniciar grabación</button>
+            <button id="btnPause" class="btn" type="button" disabled>Pausar</button>
+            <button id="btnResume" class="btn btn-primary" type="button" disabled>Reanudar</button>
+            <button id="btnStop" class="btn btn-danger" type="button" disabled>Detener</button>
+          </div>
+          <div class="photo-panel" aria-label="Foto remota">
+            <button id="btnPhoto" class="btn" type="button" disabled>Tomar foto</button>
+            <span class="muted small" id="photoHint">Foto JPG en máxima calidad, silenciosa, guardada en la carpeta del teléfono.</span>
+          </div>
+          <div class="file-row" id="photoFileRow" hidden>
+            <span class="muted small" id="photoFileLabel">Última foto</span>
+            <code id="photoFile">—</code>
+          </div>
+          <p class="error-text" id="photoError" hidden></p>
+          <p class="muted small">
+            La grabación y las fotos son locales en el teléfono (MP4 y JPG en
+            <code>Android/data/com.camx.app/files/Movies/CamX</code> o la carpeta elegida en CamX). Si cerrás esta página o Windows no está,
+            Android sigue grabando.
+          </p>
+        </section>
+
+        <section class="card" aria-label="Zoom de cámara">
+          <div class="card-head">
+            <h2>Zoom de cámara</h2>
+            <span class="zoom-value" id="zoomValue">1.0×</span>
+          </div>
+          <div class="zoom-slider-row">
+            <button id="btnZoomOut" class="btn btn-small zoom-step" type="button" disabled aria-label="Alejar zoom">−</button>
+            <input
+              id="zoomSlider"
+              class="zoom-slider"
+              type="range"
+              min="1"
+              max="1"
+              step="0.05"
+              value="1"
+              disabled
+              aria-label="Nivel de zoom"
+            />
+            <button id="btnZoomIn" class="btn btn-small zoom-step" type="button" disabled aria-label="Acercar zoom">+</button>
+          </div>
+          <div class="zoom-presets" id="zoomPresets"></div>
+          <p class="muted small" id="zoomHint">Conectá con Android para ajustar el zoom en vivo.</p>
+        </section>
+
+        <section class="card" aria-label="Configuración de Android">
+          <div class="card-head">
+            <h2>Conectar Android</h2>
+            <div class="mode-switch" id="qrModeSwitch" hidden>
+              <button id="btnQrLocal" class="chip-btn is-active" type="button">Local</button>
+              <button id="btnQrRemote" class="chip-btn" type="button">Remoto</button>
+            </div>
+          </div>
+
+          <div class="qr-box" id="qrBox" hidden>
+            <div class="qr-frame">
+              <img id="qrImage" alt="Código QR de conexión para CamX Android" width="188" height="188" />
+            </div>
+            <div class="qr-caption">
+              <strong id="qrModeLabel">QR Red local</strong>
+              <code id="qrTargetUrl" class="small">—</code>
+              <span class="muted small">Abrí CamX en Android y tocá <strong>Escanear QR</strong>.</span>
+            </div>
+          </div>
+
+          <dl class="config-list">
+            <div class="config-row" id="remoteUrlRow" hidden>
+              <dt>URL remota</dt>
+              <dd class="token-row">
+                <code id="pcPublicUrl">—</code>
+                <button id="btnCopyUrl" class="btn btn-small" type="button">Copiar</button>
+              </dd>
+            </div>
+            <div class="config-row">
+              <dt>IP local</dt>
+              <dd>
+                <ul id="ipList" class="ip-list">
+                  <li>—</li>
+                </ul>
+              </dd>
+            </div>
+            <div class="config-row">
+              <dt>Puerto</dt>
+              <dd><code id="pcPort">—</code></dd>
+            </div>
+            <div class="config-row">
+              <dt>Token</dt>
+              <dd class="token-row">
+                <code id="pcToken">—</code>
+                <button id="btnCopyToken" class="btn btn-small" type="button">Copiar</button>
+              </dd>
+            </div>
+          </dl>
+
+          <details class="remote-details" id="remoteDetails">
+            <summary>Conexión en redes distintas (Túnel + STUN/TURN)</summary>
+            <div class="remote-body">
+              <p class="muted small">
+                Si Android está en Wi-Fi/4G y esta PC en otra red local, usá un túnel HTTPS (como
+                <code>cloudflared</code>) y STUN/TURN para conectar sin abrir puertos.
+              </p>
+
+              <div class="tunnel-bar" id="tunnelBar">
+                <button id="btnTunnelToggle" class="btn btn-small btn-primary" type="button">
+                  Iniciar túnel (cloudflared)
+                </button>
+                <span id="tunnelStatus" class="muted small">Túnel inactivo</span>
+              </div>
+
+              <label class="field">
+                <span>URL pública manual (opcional, ej. cloudflared o ngrok)</span>
+                <input id="inputPublicUrl" type="url" placeholder="https://tu-tunel.trycloudflare.com" />
+              </label>
+
+              <label class="check-field">
+                <input id="inputUseStun" type="checkbox" />
+                <span>Usar STUN público (se activa automáticamente con túnel)</span>
+              </label>
+
+              <label class="field">
+                <span>Servidor TURN (opcional, para firewalls corporativos estrictos)</span>
+                <input id="inputTurnUrl" type="text" placeholder="turn:servidor:3478 o turns:servidor:5349" />
+              </label>
+
+              <div class="field-grid">
+                <label class="field">
+                  <span>Usuario TURN</span>
+                  <input id="inputTurnUser" type="text" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Credencial TURN</span>
+                  <input id="inputTurnPass" type="password" autocomplete="off" placeholder="Sin cambios" />
+                </label>
+              </div>
+
+              <div class="remote-actions">
+                <button id="btnSaveNetConfig" class="btn btn-small btn-primary" type="button">Guardar red</button>
+                <span id="netConfigMsg" class="small muted"></span>
+              </div>
+              <p class="error-text" id="netConfigError" hidden></p>
+            </div>
+          </details>
+
+          <p class="muted small">
+            ¿Probás con un emulador Android? Usá la IP <code>10.0.2.2</code> con el mismo puerto y token.
+          </p>
+        </section>
+
+        <section class="card diagnostics-card" id="diagCard" aria-label="Diagnóstico de conexión">
+          <div class="card-head">
+            <h2>Diagnóstico de conexión</h2>
+            <span class="badge" id="diagBadge" data-state="unknown">Sin datos</span>
+          </div>
+          <p class="muted small" id="diagSummary">Consultando el estado del servidor…</p>
+          <dl class="config-list diag-list" id="diagList"></dl>
+          <ul class="diag-hints" id="diagHints"></ul>
+          <div class="diag-actions">
+            <button id="btnDiagRefresh" class="btn btn-small" type="button">Actualizar</button>
+            <button id="btnDiagCheck" class="btn btn-small btn-primary" type="button">Probar red</button>
+            <button id="btnDiagCopy" class="btn btn-small" type="button">Copiar diagnóstico</button>
+          </div>
+          <p class="error-text" id="diagError" hidden></p>
+          <ul id="diagChecks" class="diag-checks" hidden></ul>
+          <details class="diag-details">
+            <summary>Eventos recientes del servidor</summary>
+            <ul id="diagEvents" class="log-list diag-events"></ul>
+          </details>
+          <p class="muted small">
+            En una red de trabajo el Wi-Fi suele aislar los dispositivos entre sí y bloquear UDP: por eso la
+            señalización puede llegar pero el video no. Probá con túnel HTTPS + STUN/TURN, con los datos móviles
+            del teléfono o compartiendo Internet desde el teléfono a la PC.
+          </p>
+        </section>
+
+        <section class="card" aria-label="Actividad">
+          <h2>Actividad</h2>
+          <ul id="logList" class="log-list"></ul>
+        </section>
+      </aside>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
