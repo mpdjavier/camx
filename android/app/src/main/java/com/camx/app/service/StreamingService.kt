@@ -282,6 +282,7 @@ class StreamingService : Service() {
             onRecordingEvent = { event -> handleRecordingEvent(event) },
             onPhotoEvent = { event -> handlePhotoEvent(event) },
             onZoomChanged = { ratio, min, max -> if (sessionStarted) handleZoomChanged(ratio, min, max) },
+            localPreviewBridge = app.localPreviewBridge,
         )
         pipeline = cameraPipeline
 

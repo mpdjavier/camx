@@ -17,6 +17,7 @@ class MainActivity : ComponentActivity() {
                 CamXScreen(
                     settingsStore = app.settingsStore,
                     stateStore = app.streamStateStore,
+                    previewBridge = app.localPreviewBridge,
                 )
             }
         }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,11 +50,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,17 +64,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.camx.app.CamXState
 import com.camx.app.PcSettings
 import com.camx.app.RecordingPhase
@@ -80,6 +91,7 @@ import com.camx.app.SettingsStore
 import com.camx.app.SignalingPhase
 import com.camx.app.StreamStateStore
 import com.camx.app.ZoomLevels
+import com.camx.app.capture.LocalPreviewBridge
 import com.camx.app.capture.RecordingStorage
 import com.camx.app.diagnosticHints
 import com.camx.app.formatDiagnosticsReport
@@ -93,11 +105,14 @@ import kotlin.math.abs
 fun CamXScreen(
     settingsStore: SettingsStore,
     stateStore: StreamStateStore,
+    previewBridge: LocalPreviewBridge,
 ) {
     val context = LocalContext.current
     val state by stateStore.state.collectAsStateWithLifecycle()
     val saved by settingsStore.settings.collectAsStateWithLifecycle()
     val recordingTreeUri by settingsStore.recordingTreeUri.collectAsStateWithLifecycle()
+    val localViewerEnabled by settingsStore.localViewerEnabled.collectAsStateWithLifecycle()
+    val previewError by previewBridge.previewError.collectAsStateWithLifecycle()
 
     var hostInput by remember(saved.host) { mutableStateOf(saved.host) }
     var portInput by remember(saved.port) { mutableStateOf(saved.port.toString()) }
@@ -312,6 +327,14 @@ fun CamXScreen(
                     },
                 )
 
+                LocalViewerCard(
+                    state = state,
+                    enabled = localViewerEnabled,
+                    previewError = previewError,
+                    previewBridge = previewBridge,
+                    onEnabledChange = { settingsStore.setLocalViewerEnabled(it) },
+                )
+
                 RecordingCard(
                     state = state,
                     recordingTreeUri = recordingTreeUri,
@@ -456,6 +479,169 @@ private fun SessionCard(
             text = "Iniciar transmisión enciende la cámara y la deja disponible para la grabación local y para la PC. No empieza a grabar automáticamente.",
             color = colors.onSurfaceVariant,
             fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun LocalViewerCard(
+    state: CamXState,
+    enabled: Boolean,
+    previewError: String?,
+    previewBridge: LocalPreviewBridge,
+    onEnabledChange: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    CamxCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Visor de cámara", fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                Text(
+                    text = "Muestra en la app lo que captura la cámara. Desactivado por defecto; solo se ve con la app abierta en primer plano y no interrumpe una grabación en curso.",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onEnabledChange,
+            )
+        }
+
+        if (enabled) {
+            val active = state.session == SessionPhase.ACTIVE
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                LocalPreviewSurface(
+                    previewBridge = previewBridge,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                when {
+                    state.session == SessionPhase.STARTING -> ViewerOverlay("Iniciando cámara…")
+                    state.session == SessionPhase.IDLE ->
+                        ViewerOverlay("Iniciá la transmisión para ver la vista previa.")
+
+                    state.session == SessionPhase.ERROR -> ViewerOverlay("No se pudo iniciar la cámara.")
+                    previewError != null -> ViewerOverlay(previewError, isError = true)
+                }
+                if (active && previewError == null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .background(CamxAccent, CircleShape),
+                        )
+                        Text(
+                            text = "En vivo · Zoom ${formatZoom(state.zoomRatio)}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "El visor comparte el zoom, el encuadre y la cámara de la grabación y las fotos. Se libera automáticamente al salir de la app o apagar la pantalla.",
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+private class PreviewViewHolder {
+    var view: PreviewView? = null
+}
+
+@Composable
+private fun LocalPreviewSurface(
+    previewBridge: LocalPreviewBridge,
+    modifier: Modifier = Modifier,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    val holder = remember { PreviewViewHolder() }
+
+    // Libera el visor apenas la Activity deja el primer plano, aunque Compose
+    // posponga la recomposición al apagar la pantalla o ir a segundo plano.
+    DisposableEffect(lifecycleOwner, previewBridge) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    holder.view?.let { view -> previewBridge.setSurfaceProvider(view.surfaceProvider) }
+                }
+
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY,
+                -> holder.view?.let { view -> previewBridge.clearSurfaceProvider(view.surfaceProvider) }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            holder.view?.let { view -> previewBridge.clearSurfaceProvider(view.surfaceProvider) }
+        }
+    }
+
+    if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                PreviewView(ctx).apply {
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                }.also { view ->
+                    holder.view = view
+                    previewBridge.setSurfaceProvider(view.surfaceProvider)
+                }
+            },
+            onRelease = { view ->
+                if (holder.view === view) holder.view = null
+                previewBridge.clearSurfaceProvider(view.surfaceProvider)
+            },
+        )
+    } else {
+        Box(modifier = modifier)
+    }
+}
+
+@Composable
+private fun ViewerOverlay(
+    text: String,
+    isError: Boolean = false,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = if (isError) 0.72f else 0.5f))
+            .padding(16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = if (isError) CamxDanger else Color.White,
+            fontSize = 13.sp,
+            fontWeight = if (isError) FontWeight.Medium else FontWeight.Normal,
+            textAlign = TextAlign.Center,
         )
     }
 }

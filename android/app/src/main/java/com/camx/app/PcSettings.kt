@@ -156,6 +156,10 @@ class SettingsStore(context: Context) {
     private val _recordingTreeUri = MutableStateFlow(prefs.getString(KEY_RECORDING_TREE_URI, null)?.takeIf { it.isNotBlank() })
     val recordingTreeUri: StateFlow<String?> = _recordingTreeUri.asStateFlow()
 
+    /** Visor local de cámara dentro de la app: desactivado por defecto. */
+    private val _localViewerEnabled = MutableStateFlow(prefs.getBoolean(KEY_LOCAL_VIEWER_ENABLED, false))
+    val localViewerEnabled: StateFlow<Boolean> = _localViewerEnabled.asStateFlow()
+
     fun save(settings: PcSettings) {
         val cleanHost = normalizeHost(settings.host)
         val clean = settings.copy(
@@ -180,6 +184,11 @@ class SettingsStore(context: Context) {
         }.apply()
     }
 
+    fun setLocalViewerEnabled(enabled: Boolean) {
+        _localViewerEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_LOCAL_VIEWER_ENABLED, enabled).apply()
+    }
+
     private fun load(): PcSettings {
         val host = prefs.getString(KEY_HOST, "").orEmpty().trim()
         val port = prefs.getInt(KEY_PORT, 8080).let { if (it in 1..65535) it else 8080 }
@@ -192,5 +201,6 @@ class SettingsStore(context: Context) {
         const val KEY_PORT = "pc_port"
         const val KEY_TOKEN = "pc_token"
         const val KEY_RECORDING_TREE_URI = "recording_tree_uri"
+        const val KEY_LOCAL_VIEWER_ENABLED = "local_viewer_enabled"
     }
 }

@@ -12,6 +12,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -26,6 +28,7 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Observer
 import org.webrtc.VideoFrame
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -52,6 +55,9 @@ sealed interface PhotoEvent {
  *  - VideoCapture/Recorder graba MP4 localmente, con pausa y reanudación.
  *  - ImageCapture toma fotos JPG silenciosas en máxima calidad (si el equipo
  *    soporta video + análisis + foto a la vez; si no, las fotos quedan avisadas).
+ *  - Preview se vincula solo mientras el visor local de la app está activado y
+ *    en primer plano (desactivado por defecto); si hay una grabación en curso,
+ *    los cambios del visor se aplican al terminar para no interrumpirla.
  *
  * La cámara queda activa mientras el servicio viva, aunque no haya PC ni grabación.
  */
@@ -63,6 +69,7 @@ class CameraPipeline(
     private val onRecordingEvent: (RecordingEvent) -> Unit,
     private val onPhotoEvent: (PhotoEvent) -> Unit = {},
     private val onZoomChanged: (ratio: Float, min: Float, max: Float) -> Unit = { _, _, _ -> },
+    private val localPreviewBridge: LocalPreviewBridge = LocalPreviewBridge(),
 ) {
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
@@ -74,8 +81,33 @@ class CameraPipeline(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var imageCapture: ImageCapture? = null
+    private var previewSurfaceProvider: Preview.SurfaceProvider? = null
+    private var appliedPreviewProvider: Preview.SurfaceProvider? = null
+    private var observedCamera: Camera? = null
+    private var rebindingPreview = false
     private var recording: Recording? = null
     private var currentTarget: RecordingTarget? = null
+
+    private val previewListener: (Preview.SurfaceProvider?) -> Unit = { provider ->
+        handlePreviewProviderChanged(provider)
+    }
+
+    private val zoomObserver = Observer<ZoomState> { zoom ->
+        if (started) {
+            onZoomChanged(zoom.zoomRatio, zoom.minZoomRatio, zoom.maxZoomRatio)
+        }
+    }
+
+    private val cameraStateObserver = Observer<CameraState> { state ->
+        if (started &&
+            !rebindingPreview &&
+            state.type == CameraState.Type.CLOSED &&
+            state.error != null
+        ) {
+            val reason = state.error?.code?.let { cameraErrorText(it) } ?: "error desconocido"
+            fail("La cámara se cerró: $reason")
+        }
+    }
 
     @Volatile
     private var photoInFlight = false
@@ -95,6 +127,8 @@ class CameraPipeline(
     fun start() {
         if (started) return
         started = true
+        localPreviewBridge.addListener(previewListener)
+        previewSurfaceProvider = localPreviewBridge.currentSurfaceProvider()
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             if (!started) return@addListener
@@ -136,47 +170,48 @@ class CameraPipeline(
                     )
                     .build()
 
-                var boundPhoto: ImageCapture? = photo
-                val camera = try {
-                    provider.bindToLifecycle(
-                        lifecycleOwner,
-                        selector,
-                        capture,
-                        analysis,
-                        photo,
-                    )
-                } catch (e: IllegalArgumentException) {
-                    // Algunos equipos no permiten video + análisis + foto simultáneos.
-                    Log.w(TAG, "La cámara no soporta foto junto a video; fotos deshabilitadas", e)
-                    boundPhoto = null
-                    provider.unbindAll()
-                    provider.bindToLifecycle(
-                        lifecycleOwner,
-                        selector,
-                        capture,
-                        analysis,
-                    )
+                val previewProvider = previewSurfaceProvider
+                val previewUseCase = previewProvider?.let { surfaceProvider ->
+                    Preview.Builder().build().also { it.setSurfaceProvider(surfaceProvider) }
                 }
-                boundCamera = camera
+
                 videoCapture = capture
                 imageAnalysis = analysis
-                imageCapture = boundPhoto
 
-                camera.cameraInfo.zoomState.observe(lifecycleOwner) { zoom ->
-                    if (started && zoom != null) {
-                        onZoomChanged(zoom.zoomRatio, zoom.minZoomRatio, zoom.maxZoomRatio)
+                var previewActivated = false
+                var photoBound = true
+                var bound: Camera? = null
+
+                if (previewUseCase != null) {
+                    bound = tryBindUseCases(selector, capture, analysis, photo, previewUseCase)
+                    if (bound != null) previewActivated = true
+                }
+                if (bound == null) {
+                    // Sin visor, con foto (comportamiento previo).
+                    bound = tryBindUseCases(selector, capture, analysis, photo, null)
+                }
+                if (bound == null) {
+                    // Algunos equipos no permiten video + análisis + foto simultáneos.
+                    Log.w(TAG, "La cámara no soporta foto junto a video; fotos deshabilitadas")
+                    photoBound = false
+                    bound = tryBindUseCases(selector, capture, analysis, null, previewUseCase)
+                    if (bound != null) {
+                        previewActivated = previewUseCase != null
+                    } else {
+                        bound = tryBindUseCases(selector, capture, analysis, null, null)
                     }
                 }
-
-                camera.cameraInfo.cameraState.observe(lifecycleOwner) { state ->
-                    if (started &&
-                        state.type == CameraState.Type.CLOSED &&
-                        state.error != null
-                    ) {
-                        val reason = state.error?.code?.let { cameraErrorText(it) } ?: "error desconocido"
-                        fail("La cámara se cerró: $reason")
-                    }
+                val camera = bound
+                    ?: throw IllegalStateException("La cámara no soporta la combinación de captura requerida.")
+                if (previewUseCase != null && !previewActivated) {
+                    localPreviewBridge.reportError(
+                        "Esta cámara no admite el visor junto con la captura; el visor queda desactivado.",
+                    )
                 }
+                appliedPreviewProvider = if (previewActivated) previewProvider else null
+                boundCamera = camera
+                imageCapture = if (photoBound) photo else null
+                observeCameraOnce(camera)
 
                 if (started) {
                     readyReported = true
@@ -315,6 +350,7 @@ class CameraPipeline(
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                         photoInFlight = false
+                        if (started) syncPreviewWithProvider()
                         onPhotoEvent(PhotoEvent.Saved(target.displayPath))
                     }
 
@@ -322,6 +358,7 @@ class CameraPipeline(
                         photoInFlight = false
                         cleanupPhotoTarget(target)
                         Log.e(TAG, "Falló la captura de foto", exception)
+                        if (started) syncPreviewWithProvider()
                         onPhotoEvent(PhotoEvent.Failed(photoErrorText(exception)))
                     }
                 },
@@ -387,6 +424,7 @@ class CameraPipeline(
     fun stop() {
         if (!started && cameraProvider == null) return
         started = false
+        localPreviewBridge.removeListener(previewListener)
         frameConsumers.clear()
         try {
             recording?.stop()
@@ -396,6 +434,7 @@ class CameraPipeline(
         recording = null
         runCatching { currentTarget?.pfd?.close() }
         currentTarget = null
+        removeCameraObservers()
         try {
             cameraProvider?.unbindAll()
         } catch (e: Exception) {
@@ -409,10 +448,158 @@ class CameraPipeline(
         imageAnalysis = null
         videoCapture = null
         imageCapture = null
+        previewSurfaceProvider = null
+        appliedPreviewProvider = null
+        rebindingPreview = false
         photoInFlight = false
         boundCamera = null
         cameraProvider = null
+        localPreviewBridge.reportError(null)
         analysisExecutor.shutdown()
+    }
+
+    private fun tryBindUseCases(
+        selector: CameraSelector,
+        capture: VideoCapture<Recorder>,
+        analysis: ImageAnalysis,
+        photo: ImageCapture?,
+        preview: Preview?,
+    ): Camera? {
+        val provider = cameraProvider ?: return null
+        return try {
+            provider.unbindAll()
+            val useCases = buildList {
+                add(capture)
+                add(analysis)
+                if (photo != null) add(photo)
+                if (preview != null) add(preview)
+            }
+            provider.bindToLifecycle(lifecycleOwner, selector, *useCases.toTypedArray())
+        } catch (e: IllegalArgumentException) {
+            Log.w(
+                TAG,
+                "Combinación de casos de uso no soportada (foto=${photo != null}, visor=${preview != null})",
+                e,
+            )
+            preview?.let { useCase -> runCatching { provider.unbind(useCase) } }
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "No se pudo vincular CameraX", e)
+            null
+        }
+    }
+
+    private fun observeCameraOnce(camera: Camera) {
+        if (observedCamera === camera) return
+        removeCameraObservers()
+        observedCamera = camera
+        camera.cameraInfo.zoomState.observe(lifecycleOwner, zoomObserver)
+        camera.cameraInfo.cameraState.observe(lifecycleOwner, cameraStateObserver)
+    }
+
+    private fun removeCameraObservers() {
+        observedCamera?.let { old ->
+            runCatching { old.cameraInfo.zoomState.removeObserver(zoomObserver) }
+            runCatching { old.cameraInfo.cameraState.removeObserver(cameraStateObserver) }
+        }
+        observedCamera = null
+    }
+
+    private fun handlePreviewProviderChanged(provider: Preview.SurfaceProvider?) {
+        previewSurfaceProvider = provider
+        if (!started || cameraProvider == null) return
+        syncPreviewWithProvider()
+    }
+
+    /**
+     * Aplica el estado deseado del visor local. Si hay una grabación en curso,
+     * el cambio se difiere hasta que finalice para no interrumpirla.
+     */
+    private fun syncPreviewWithProvider() {
+        val desired = previewSurfaceProvider
+        if (desired === appliedPreviewProvider) return
+        if (recording != null || photoInFlight) {
+            if (desired != null && recording != null) {
+                localPreviewBridge.reportError("El visor se activará cuando se detenga la grabación.")
+            }
+            return
+        }
+        if (desired == null) {
+            detachPreview()
+        } else {
+            attachPreview(desired)
+        }
+    }
+
+    private fun attachPreview(provider: Preview.SurfaceProvider) {
+        val capture = videoCapture ?: return
+        val analysis = imageAnalysis ?: return
+        if (cameraProvider == null) return
+        val selector = CameraSelector.DEFAULT_BACK_CAMERA
+        val newPreview = Preview.Builder().build().also { it.setSurfaceProvider(provider) }
+        val photo = imageCapture
+
+        rebindingPreview = true
+        try {
+            val withPreview = tryBindUseCases(selector, capture, analysis, photo, newPreview)
+            if (withPreview != null) {
+                appliedPreviewProvider = provider
+                boundCamera = withPreview
+                localPreviewBridge.reportError(null)
+                observeCameraOnce(withPreview)
+                return
+            }
+
+            // La cámara no admite el visor con la configuración actual: restaurar sin visor.
+            appliedPreviewProvider = null
+            var usedPhoto = photo
+            var restored = tryBindUseCases(selector, capture, analysis, photo, null)
+            if (restored == null && photo != null) {
+                usedPhoto = null
+                restored = tryBindUseCases(selector, capture, analysis, null, null)
+            }
+            if (restored == null) {
+                fail("No se pudo reanudar la cámara tras fallar el visor.")
+                return
+            }
+            imageCapture = usedPhoto
+            boundCamera = restored
+            localPreviewBridge.reportError(
+                if (usedPhoto != null) {
+                    "Esta cámara no admite el visor junto con la captura; el visor queda desactivado."
+                } else {
+                    "Esta cámara no admite el visor; queda desactivado."
+                },
+            )
+            observeCameraOnce(restored)
+        } finally {
+            rebindingPreview = false
+        }
+    }
+
+    private fun detachPreview() {
+        val capture = videoCapture
+        val analysis = imageAnalysis
+        if (cameraProvider == null || capture == null || analysis == null) {
+            appliedPreviewProvider = null
+            return
+        }
+        val selector = CameraSelector.DEFAULT_BACK_CAMERA
+        rebindingPreview = true
+        try {
+            val camera = tryBindUseCases(selector, capture, analysis, imageCapture, null)
+            if (camera == null) {
+                appliedPreviewProvider = null
+                fail("No se pudo reanudar la cámara sin el visor.")
+                return
+            }
+            boundCamera = camera
+            appliedPreviewProvider = null
+            localPreviewBridge.reportError(null)
+            observeCameraOnce(camera)
+        } finally {
+            rebindingPreview = false
+        }
     }
 
     private fun analyzeFrame(image: ImageProxy) {
@@ -466,6 +653,7 @@ class CameraPipeline(
                 recording = null
                 if (currentTarget === target) currentTarget = null
                 runCatching { target.pfd?.close() }
+                if (started) syncPreviewWithProvider()
 
                 val durationMs = event.recordingStats.recordedDurationNanos / 1_000_000L
                 val outputPath = if (target.localFile != null) {
